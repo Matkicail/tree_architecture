@@ -1,0 +1,2329 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Tree-Based ML — From Stumps to Forests</title>
+
+<!-- ============================================================
+  Tree-Based ML: Interactive Teaching Tool
+  ============================================================
+  A self-contained, single-file interactive guide covering:
+    ① Decision Trees   — splitting, impurity, overfitting, bias
+    ② Random Forests   — bagging, decorrelation, variance reduction
+    ③ Gradient Boosting — additive residual correction, learning rate
+    ④ Drift & Brittleness — extrapolation limits, stationarity tricks
+
+  Dependencies: Vue 3 (CDN)
+  Architecture: 5 script modules (Math, TreeEngine, Ensembles, Data, Viz)
+               + 1 Vue app module that wires them together.
+  ============================================================ -->
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/vue/3.3.4/vue.global.prod.min.js"></script>
+
+<!-- ============================================================
+  STYLES
+  Dark theme with CSS custom properties for consistent theming.
+  All colours live in :root so you can reskin in one place.
+  ============================================================ -->
+<style>
+  /* --- Design tokens ---------------------------------------- */
+  :root {
+    /* Backgrounds (darkest → lightest) */
+    --bg-primary: #0c0f14;
+    --bg-secondary: #141820;
+    --bg-tertiary: #1a1f2b;
+    --bg-card: #1e2433;
+
+    /* Borders */
+    --border: #2a3040;
+    --border-active: #4a7cff;
+
+    /* Text (brightest → dimmest) */
+    --text-primary: #e8ecf4;
+    --text-secondary: #8b95a8;
+    --text-muted: #5a6478;
+
+    /* Accent palette */
+    --accent-blue: #4a7cff;
+    --accent-green: #34d399;
+    --accent-red: #f87171;
+    --accent-amber: #fbbf24;
+    --accent-purple: #a78bfa;
+    --accent-cyan: #22d3ee;
+
+    /* Classification colours (binary: 0 = red, 1 = blue) */
+    --class-0: #f87171;
+    --class-1: #4a7cff;
+    --class-0-bg: rgba(248,113,113,0.15);
+    --class-1-bg: rgba(74,124,255,0.15);
+
+    /* Typography */
+    --font-display: 'JetBrains Mono', 'Fira Code', monospace;
+    --font-body: 'Segoe UI', system-ui, sans-serif;
+
+    /* Shared geometry */
+    --radius: 8px;
+    --shadow: 0 4px 24px rgba(0,0,0,0.3);
+  }
+
+  /* --- Reset & base ----------------------------------------- */
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    font-family: var(--font-body);
+    background: var(--bg-primary);
+    color: var(--text-primary);
+    line-height: 1.6;
+    min-height: 100vh;
+  }
+
+  /* --- Layout ----------------------------------------------- */
+  #app { max-width: 1320px; margin: 0 auto; padding: 20px; }
+
+  .header {
+    text-align: center;
+    padding: 24px 0 20px;
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 20px;
+  }
+  .header h1 {
+    font-family: var(--font-display);
+    font-size: 1.5rem;
+    font-weight: 700;
+    letter-spacing: -0.5px;
+    background: linear-gradient(135deg, var(--accent-blue), var(--accent-purple));
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+  }
+  .header p {
+    color: var(--text-secondary);
+    font-size: 0.85rem;
+    margin-top: 4px;
+  }
+
+  /* --- Tab navigation --------------------------------------- */
+  .tab-nav {
+    display: flex;
+    gap: 3px;
+    background: var(--bg-secondary);
+    padding: 3px;
+    border-radius: var(--radius);
+    margin-bottom: 20px;
+    overflow-x: auto;
+  }
+  .tab-btn {
+    flex: 1;
+    padding: 9px 12px;
+    border: none;
+    background: transparent;
+    color: var(--text-secondary);
+    font-family: var(--font-display);
+    font-size: 0.72rem;
+    cursor: pointer;
+    border-radius: 6px;
+    transition: all 0.2s;
+    white-space: nowrap;
+  }
+  .tab-btn:hover { color: var(--text-primary); background: var(--bg-tertiary); }
+  .tab-btn.active { background: var(--bg-card); color: var(--accent-blue); box-shadow: var(--shadow); }
+
+  /* --- Section show/hide (driven by Vue) -------------------- */
+  .section { display: none; }
+  .section.active { display: block; animation: fadeIn 0.25s ease; }
+  @keyframes fadeIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+
+  /* --- Two-column grid for side-by-side canvases ------------ */
+  .split-view { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 14px; }
+  @media (max-width: 900px) { .split-view { grid-template-columns: 1fr; } }
+
+  /* --- Card ------------------------------------------------- */
+  .card {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 16px;
+    box-shadow: var(--shadow);
+  }
+  .card h3 {
+    font-family: var(--font-display);
+    font-size: 0.8rem;
+    color: var(--accent-blue);
+    margin-bottom: 10px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .card h3 .badge {
+    font-size: 0.62rem;
+    padding: 2px 7px;
+    border-radius: 12px;
+    background: var(--class-1-bg);
+    color: var(--accent-blue);
+  }
+
+  /* --- Canvas (all charts render into <canvas>) ------------- */
+  canvas {
+    width: 100%;
+    border-radius: 5px;
+    background: var(--bg-secondary);
+    display: block;
+  }
+
+  /* --- Controls bar ----------------------------------------- */
+  .controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 14px; }
+  .control-group { display: flex; flex-direction: column; gap: 3px; }
+  .control-group label {
+    font-family: var(--font-display);
+    font-size: 0.65rem;
+    color: var(--text-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+  }
+  .control-group input[type="range"] { width: 130px; accent-color: var(--accent-blue); }
+  .control-group select {
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 5px;
+    font-family: var(--font-display);
+    font-size: 0.75rem;
+  }
+  .control-group .value { font-family: var(--font-display); font-size: 0.72rem; color: var(--accent-blue); }
+
+  /* --- Buttons ---------------------------------------------- */
+  button.action-btn {
+    padding: 7px 14px;
+    border: 1px solid var(--border-active);
+    background: transparent;
+    color: var(--accent-blue);
+    font-family: var(--font-display);
+    font-size: 0.75rem;
+    cursor: pointer;
+    border-radius: 6px;
+    transition: all 0.2s;
+  }
+  button.action-btn:hover { background: var(--accent-blue); color: var(--bg-primary); }
+  button.action-btn.secondary { border-color: var(--border); color: var(--text-secondary); }
+  button.action-btn.secondary:hover { background: var(--bg-tertiary); color: var(--text-primary); }
+
+  /* --- Explainer callout ------------------------------------ */
+  .explainer {
+    background: var(--bg-tertiary);
+    border-left: 3px solid var(--accent-blue);
+    padding: 12px 16px;
+    margin: 14px 0;
+    border-radius: 0 var(--radius) var(--radius) 0;
+    font-size: 0.84rem;
+    color: var(--text-secondary);
+    line-height: 1.7;
+  }
+  .explainer strong { color: var(--text-primary); }
+  .explainer code {
+    font-family: var(--font-display);
+    font-size: 0.78rem;
+    background: var(--bg-primary);
+    padding: 2px 5px;
+    border-radius: 3px;
+    color: var(--accent-green);
+  }
+
+  /* --- Metric pills ----------------------------------------- */
+  .metrics { display: flex; gap: 12px; flex-wrap: wrap; margin: 10px 0; }
+  .metric { background: var(--bg-secondary); padding: 8px 14px; border-radius: 6px; text-align: center; min-width: 90px; }
+  .metric .label {
+    font-family: var(--font-display);
+    font-size: 0.62rem;
+    color: var(--text-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+  }
+  .metric .val { font-family: var(--font-display); font-size: 1.1rem; font-weight: 700; margin-top: 2px; }
+  .metric .val.blue  { color: var(--accent-blue); }
+  .metric .val.green { color: var(--accent-green); }
+  .metric .val.red   { color: var(--accent-red); }
+  .metric .val.amber { color: var(--accent-amber); }
+
+  /* --- Log console ------------------------------------------ */
+  .log-box {
+    background: var(--bg-primary);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 10px;
+    font-family: var(--font-display);
+    font-size: 0.7rem;
+    color: var(--text-secondary);
+    max-height: 180px;
+    overflow-y: auto;
+    line-height: 1.8;
+    margin-top: 10px;
+  }
+  .log-box .split-log { color: var(--accent-green); }
+  .log-box .loss-log  { color: var(--accent-amber); }
+  .log-box .info-log  { color: var(--accent-blue); }
+  .log-box .bias-log  { color: var(--accent-red); }
+
+  /* --- Chart legends ---------------------------------------- */
+  .legend { display: flex; gap: 14px; flex-wrap: wrap; margin: 6px 0; }
+  .legend-item { display: flex; align-items: center; gap: 5px; font-size: 0.75rem; color: var(--text-secondary); }
+  .legend-dot { width: 10px; height: 10px; border-radius: 50%; }
+</style>
+</head>
+
+<body>
+<div id="app">
+
+  <!-- ========== Header ========== -->
+  <div class="header">
+    <h1>🌲 Tree-Based ML — From Stumps to Forests</h1>
+    <p>Interactive guide: Decision Trees → Random Forests → Gradient Boosting → Drift</p>
+  </div>
+
+  <!-- ========== Tab navigation ========== -->
+  <div class="tab-nav">
+    <button class="tab-btn" :class="{ active: tab === 'dt' }"    @click="tab = 'dt'">① Decision Trees</button>
+    <button class="tab-btn" :class="{ active: tab === 'rf' }"    @click="tab = 'rf'">② Random Forests</button>
+    <button class="tab-btn" :class="{ active: tab === 'gbm' }"   @click="tab = 'gbm'">③ Gradient Boosting</button>
+    <button class="tab-btn" :class="{ active: tab === 'drift' }" @click="tab = 'drift'">④ Brittleness &amp; Drift</button>
+  </div>
+
+  <!-- ==========================================================
+    TAB ① — Decision Trees
+    Teaches: Gini impurity, axis-aligned splits, depth vs
+    overfitting, train/test gap, demographic bias analysis.
+  =========================================================== -->
+  <div class="section" :class="{ active: tab === 'dt' }">
+
+    <div class="explainer">
+      <strong>How a Decision Tree learns:</strong> it scans every feature at every threshold and picks the split that reduces
+      <strong>impurity</strong> the most — <code>Gini = 1 − Σpᵢ²</code>. Each split carves axis-aligned rectangles.
+      Deeper trees = more rectangles = more capacity to memorise noise. Compare <strong>Train vs Test</strong> to see
+      overfitting in action. Check the <strong>bias analysis</strong> in the log — which demographic quadrant gets systematically denied?
+    </div>
+
+    <!-- Controls -->
+    <div class="controls">
+      <div class="control-group">
+        <label>Max Depth</label>
+        <input type="range" min="1" max="8" v-model.number="dt.maxDepth">
+        <span class="value">{{ dt.maxDepth }}</span>
+      </div>
+      <div class="control-group">
+        <label>Samples</label>
+        <input type="range" min="30" max="200" step="10" v-model.number="dt.nSamples">
+        <span class="value">{{ dt.nSamples }}</span>
+      </div>
+      <div class="control-group">
+        <label>Noise</label>
+        <input type="range" min="0" max="0.4" step="0.05" v-model.number="dt.noise">
+        <span class="value">{{ dt.noise.toFixed(2) }}</span>
+      </div>
+      <button class="action-btn" @click="runDT()">▶ Train Tree</button>
+      <button class="action-btn secondary" @click="regenData()">↻ New Data</button>
+    </div>
+
+    <!-- Boundary visualisations: train vs test -->
+    <div class="split-view">
+      <div class="card">
+        <h3>Boundary on TRAIN Data <span class="badge">what it learned from</span></h3>
+        <canvas ref="dtBoundaryTrain" width="560" height="380"></canvas>
+      </div>
+      <div class="card">
+        <h3>Boundary on TEST Data <span class="badge">unseen — does it generalise?</span></h3>
+        <canvas ref="dtBoundaryTest" width="560" height="380"></canvas>
+      </div>
+    </div>
+
+    <!-- Tree structure diagram -->
+    <div class="card" style="margin-bottom:14px">
+      <h3>Tree Structure</h3>
+      <canvas ref="dtTree" width="1140" height="300"></canvas>
+    </div>
+
+    <!-- Metrics -->
+    <div class="metrics">
+      <div class="metric"><div class="label">Train Acc</div><div class="val blue">{{ dt.trainAcc }}</div></div>
+      <div class="metric"><div class="label">Test Acc</div><div class="val green">{{ dt.testAcc }}</div></div>
+      <div class="metric"><div class="label">Overfit Gap</div><div class="val red">{{ dt.gap }}</div></div>
+      <div class="metric"><div class="label">Nodes</div><div class="val amber">{{ dt.nodeCount }}</div></div>
+      <div class="metric"><div class="label">Depth</div><div class="val" style="color:var(--accent-purple)">{{ dt.actualDepth }}</div></div>
+    </div>
+
+    <div class="log-box" v-html="dt.log"></div>
+  </div>
+
+  <!-- ==========================================================
+    TAB ② — Random Forests
+    Teaches: Bagging (bootstrap aggregating), feature randomness
+    at each split, decorrelation → smoother boundaries, variance
+    reduction via majority vote.
+  =========================================================== -->
+  <div class="section" :class="{ active: tab === 'rf' }">
+
+    <div class="explainer">
+      <strong>Random Forest = Bagging + Feature Randomness.</strong> Each tree sees a bootstrap sample and considers
+      a random feature subset at each split. Decorrelated trees → smoother, more robust majority vote.
+    </div>
+
+    <div class="controls">
+      <div class="control-group">
+        <label>Trees</label>
+        <input type="range" min="1" max="30" v-model.number="rf.nTrees">
+        <span class="value">{{ rf.nTrees }}</span>
+      </div>
+      <div class="control-group">
+        <label>Max Depth</label>
+        <input type="range" min="1" max="8" v-model.number="rf.maxDepth">
+        <span class="value">{{ rf.maxDepth }}</span>
+      </div>
+      <div class="control-group">
+        <label>Bootstrap %</label>
+        <input type="range" min="0.3" max="1.0" step="0.05" v-model.number="rf.bootstrapRatio">
+        <span class="value">{{ rf.bootstrapRatio.toFixed(2) }}</span>
+      </div>
+      <button class="action-btn" @click="runRF()">▶ Train Forest</button>
+    </div>
+
+    <div class="split-view">
+      <div class="card">
+        <h3>Individual Trees <span class="badge">overlaid vote heatmap</span></h3>
+        <canvas ref="rfIndividual" width="560" height="380"></canvas>
+      </div>
+      <div class="card">
+        <h3>Ensemble Vote <span class="badge">majority vote</span></h3>
+        <canvas ref="rfEnsemble" width="560" height="380"></canvas>
+      </div>
+    </div>
+
+    <div class="metrics">
+      <div class="metric"><div class="label">Single Tree</div><div class="val red">{{ rf.singleAcc }}</div></div>
+      <div class="metric"><div class="label">Forest Acc</div><div class="val green">{{ rf.forestAcc }}</div></div>
+      <div class="metric"><div class="label">Variance ↓</div><div class="val amber">{{ rf.variance }}</div></div>
+      <div class="metric"><div class="label">Agreement</div><div class="val blue">{{ rf.agreement }}</div></div>
+    </div>
+
+    <div class="log-box" v-html="rf.log"></div>
+  </div>
+
+  <!-- ==========================================================
+    TAB ③ — Gradient Boosting (GBM)
+    Teaches: Additive residual correction, learning rate shrinkage,
+    stage-by-stage residual visualisation, train/test loss curves,
+    optimal early stopping.
+  =========================================================== -->
+  <div class="section" :class="{ active: tab === 'gbm' }">
+
+    <div class="explainer">
+      <strong>GBM: Additive residual correction.</strong> Start with a constant, each new tree fits the
+      <strong>residuals</strong>. The <code>learning rate (γ)</code> shrinks contributions.
+      The residual strip plot shows errors shrinking stage by stage — and how without regularisation, the model memorises noise.
+    </div>
+
+    <div class="controls">
+      <div class="control-group">
+        <label>Stages</label>
+        <input type="range" min="1" max="60" v-model.number="gbm.nStages">
+        <span class="value">{{ gbm.nStages }}</span>
+      </div>
+      <div class="control-group">
+        <label>LR (γ)</label>
+        <input type="range" min="0.01" max="1.0" step="0.01" v-model.number="gbm.lr">
+        <span class="value">{{ gbm.lr.toFixed(2) }}</span>
+      </div>
+      <div class="control-group">
+        <label>Depth</label>
+        <input type="range" min="1" max="6" v-model.number="gbm.treeDepth">
+        <span class="value">{{ gbm.treeDepth }}</span>
+      </div>
+      <div class="control-group">
+        <label>Subsample</label>
+        <input type="range" min="0.3" max="1.0" step="0.05" v-model.number="gbm.subsample">
+        <span class="value">{{ gbm.subsample.toFixed(2) }}</span>
+      </div>
+      <button class="action-btn" @click="runGBM()">▶ Train GBM</button>
+    </div>
+
+    <div class="split-view">
+      <div class="card">
+        <h3>Fit vs True Function <span class="badge">1D regression</span></h3>
+        <canvas ref="gbmFit" width="560" height="350"></canvas>
+      </div>
+      <div class="card">
+        <h3>Train vs Test Loss <span class="badge">overfitting gap</span></h3>
+        <canvas ref="gbmLoss" width="560" height="350"></canvas>
+      </div>
+    </div>
+
+    <div class="card" style="margin-bottom:14px">
+      <h3>Residuals Stage by Stage <span class="badge">each tree corrects the last — σ shrinks</span></h3>
+      <canvas ref="gbmResiduals" width="1140" height="220"></canvas>
+    </div>
+
+    <div class="metrics">
+      <div class="metric"><div class="label">Train MSE</div><div class="val blue">{{ gbm.trainMSE }}</div></div>
+      <div class="metric"><div class="label">Test MSE</div><div class="val green">{{ gbm.testMSE }}</div></div>
+      <div class="metric"><div class="label">Overfit Gap</div><div class="val red">{{ gbm.gap }}</div></div>
+      <div class="metric"><div class="label">Optimal</div><div class="val amber">{{ gbm.optStage }}</div></div>
+    </div>
+
+    <div class="log-box" v-html="gbm.log"></div>
+  </div>
+
+  <!-- ==========================================================
+    TAB ④ — Brittleness & Drift
+    Teaches: Tree models can't extrapolate (leaves are bounded
+    by training-range averages), raw-price vs ratio-mode target
+    engineering, distribution shift, black-swan events.
+  =========================================================== -->
+  <div class="section" :class="{ active: tab === 'drift' }">
+
+    <div class="explainer">
+      <strong>Trees can't extrapolate.</strong> Leaves are averages of training samples — if future prices exceed training range,
+      the best prediction is the training max. Toggle <strong>Raw Price → Ratio (pₜ/pₜ₋₁)</strong>:
+      the ratio is strictly positive, centred ~1.0, approximately stationary. Watch the distribution shift chart:
+      in raw mode the histograms have <strong>zero overlap</strong>. In ratio mode they align — until a black swan.
+    </div>
+
+    <div class="controls">
+      <div class="control-group">
+        <label>Mode</label>
+        <select v-model="drift.mode">
+          <option value="raw">Raw Price</option>
+          <option value="ratio">Ratio (pₜ/pₜ₋₁)</option>
+        </select>
+      </div>
+      <div class="control-group">
+        <label>GBM Stages</label>
+        <input type="range" min="5" max="80" v-model.number="drift.stages">
+        <span class="value">{{ drift.stages }}</span>
+      </div>
+      <div class="control-group">
+        <label>Black Swan</label>
+        <select v-model="drift.blackSwan">
+          <option value="none">None</option>
+          <option value="crash">Crash (−40%)</option>
+          <option value="boom">Boom (+50%)</option>
+        </select>
+      </div>
+      <button class="action-btn" @click="runDrift()">▶ Run</button>
+      <button class="action-btn secondary" @click="regenStock()">↻ New Stock</button>
+    </div>
+
+    <!-- Stock price chart with train/test/future regions -->
+    <div class="card" style="margin-bottom:14px">
+      <h3>Stock Price Prediction <span class="badge">train | test | future</span></h3>
+      <div class="legend">
+        <div class="legend-item"><div class="legend-dot" style="background:var(--text-muted)"></div>Actual</div>
+        <div class="legend-item"><div class="legend-dot" style="background:var(--accent-blue)"></div>Train</div>
+        <div class="legend-item"><div class="legend-dot" style="background:var(--accent-green)"></div>Test</div>
+        <div class="legend-item"><div class="legend-dot" style="background:var(--accent-red)"></div>Future</div>
+      </div>
+      <canvas ref="driftChart" width="1140" height="320"></canvas>
+    </div>
+
+    <div class="split-view">
+      <div class="card">
+        <h3>Target Distribution Shift <span class="badge">train vs future</span></h3>
+        <canvas ref="driftDistShift" width="560" height="260"></canvas>
+      </div>
+      <div class="card">
+        <h3>Prediction Range vs Reality <span class="badge">model output bounds</span></h3>
+        <canvas ref="driftRangeBounds" width="560" height="260"></canvas>
+      </div>
+    </div>
+
+    <div class="metrics">
+      <div class="metric"><div class="label">Train MAPE</div><div class="val blue">{{ drift.trainMAPE }}</div></div>
+      <div class="metric"><div class="label">Test MAPE</div><div class="val green">{{ drift.testMAPE }}</div></div>
+      <div class="metric"><div class="label">Future MAPE</div><div class="val red">{{ drift.futureMAPE }}</div></div>
+      <div class="metric"><div class="label">Overlap</div><div class="val" :style="{ color: drift.overlapColor }">{{ drift.overlap }}</div></div>
+    </div>
+
+    <div class="log-box" v-html="drift.log"></div>
+  </div>
+
+</div><!-- /#app -->
+
+
+<!-- ==============================================================
+  MODULE 1: MATH UTILITIES (M)
+  ==============================================================
+  Pure math helpers with no side effects. Every function takes
+  arrays in, returns scalars or arrays out.
+
+  Naming convention:
+    - Statistical: sum, mean, variance, std
+    - ML metrics:  mse, mae, mape, gini
+    - Array ops:   argmin, shuffle, bootstrap, linspace, clamp
+    - Voting:      vote (majority vote for classification)
+    - Quantiles:   quantile (linear interpolation)
+  ============================================================== -->
+<script>
+const M = (() => {
+
+  /** @param {number[]} arr - Sum all elements. */
+  const sum = (arr) => arr.reduce((s, v) => s + v, 0);
+
+  /** @param {number[]} arr - Arithmetic mean. */
+  const mean = (arr) => arr.length ? sum(arr) / arr.length : 0;
+
+  /** @param {number[]} arr - Population variance. */
+  const variance = (arr) => {
+    const mu = mean(arr);
+    return mean(arr.map(x => (x - mu) ** 2));
+  };
+
+  /** @param {number[]} arr - Population standard deviation. */
+  const std = (arr) => Math.sqrt(variance(arr));
+
+  /**
+   * Mean Squared Error between actuals and predictions.
+   * @param {number[]} actual
+   * @param {number[]} predicted
+   */
+  const mse = (actual, predicted) =>
+    mean(actual.map((v, i) => (v - predicted[i]) ** 2));
+
+  /**
+   * Mean Absolute Error.
+   * @param {number[]} actual
+   * @param {number[]} predicted
+   */
+  const mae = (actual, predicted) =>
+    mean(actual.map((v, i) => Math.abs(v - predicted[i])));
+
+  /**
+   * Mean Absolute Percentage Error (0–100 scale).
+   * Uses a small epsilon to avoid division by zero.
+   * @param {number[]} actual
+   * @param {number[]} predicted
+   */
+  const mape = (actual, predicted) =>
+    mean(actual.map((v, i) => Math.abs(v - predicted[i]) / (Math.abs(v) + 1e-8))) * 100;
+
+  /**
+   * Gini impurity for a class-count array.
+   * Gini = 1 − Σ(pᵢ²) where pᵢ = count_i / total
+   * Returns 0 for a pure node, approaches 0.5 for a balanced binary split.
+   * @param {number[]} classCounts - e.g. [14, 6] for 14 class-0, 6 class-1
+   */
+  const gini = (classCounts) => {
+    const total = sum(classCounts);
+    if (total === 0) return 0;
+    return 1 - classCounts.reduce((acc, count) => acc + (count / total) ** 2, 0);
+  };
+
+  /** @param {number[]} arr - Index of the minimum value. */
+  const argmin = (arr) => arr.indexOf(Math.min(...arr));
+
+  /**
+   * Fisher-Yates shuffle (returns a new array).
+   * @param {any[]} arr
+   */
+  const shuffle = (arr) => {
+    const result = [...arr];
+    for (let i = result.length - 1; i > 0; i--) {
+      const j = (Math.random() * (i + 1)) | 0;
+      [result[i], result[j]] = [result[j], result[i]];
+    }
+    return result;
+  };
+
+  /**
+   * Bootstrap sample: draw n items WITH replacement.
+   * @param {any[]} arr   - Source array
+   * @param {number} ratio - Fraction of arr.length to sample (default 1.0)
+   */
+  const bootstrap = (arr, ratio = 1) => {
+    const n = (arr.length * ratio) | 0;
+    return Array.from({ length: n }, () => arr[(Math.random() * arr.length) | 0]);
+  };
+
+  /**
+   * Generate n evenly spaced values from a to b (inclusive).
+   * @param {number} a - Start
+   * @param {number} b - End
+   * @param {number} n - Number of points
+   */
+  const linspace = (a, b, n) =>
+    Array.from({ length: n }, (_, i) => a + (b - a) * i / (n - 1));
+
+  /** Clamp value between lo and hi. */
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+  /**
+   * Majority vote across an array of class labels.
+   * Returns the most frequent label (numeric).
+   * @param {number[]} votes
+   */
+  const vote = (votes) => {
+    const counts = {};
+    votes.forEach(v => counts[v] = (counts[v] || 0) + 1);
+    return +Object.entries(counts).sort((a, b) => b[1] - a[1])[0][0];
+  };
+
+  /**
+   * Quantile via linear interpolation on a SORTED array.
+   * @param {number[]} sorted - Must be pre-sorted ascending
+   * @param {number}   q      - Quantile in [0, 1]
+   */
+  const quantile = (sorted, q) => {
+    const pos = q * (sorted.length - 1);
+    const lo = pos | 0;
+    return sorted[lo] + (sorted[Math.ceil(pos)] - sorted[lo]) * (pos - lo);
+  };
+
+  return {
+    sum, mean, variance, std, mse, mae, mape, gini,
+    argmin, shuffle, bootstrap, linspace, clamp, vote, quantile
+  };
+})();
+</script>
+
+
+<!-- ==============================================================
+  MODULE 2: TREE ENGINE (TE)
+  ==============================================================
+  A minimal CART (Classification And Regression Tree) implementation.
+
+  Tree nodes are plain objects:
+    Internal: { leaf: false, feat, thresh, score, n, depth, left, right }
+    Leaf:     { leaf: true,  pred, n, depth [, counts] }
+
+  Supports:
+    - Classification (Gini impurity) and regression (variance reduction)
+    - Feature subsetting (for Random Forest randomness)
+    - Configurable max depth and minimum samples per leaf
+  ============================================================== -->
+<script>
+const TE = (() => {
+
+  /**
+   * Recursively build a CART decision tree.
+   *
+   * @param {Object}   opts
+   * @param {number[][]} opts.X        - Feature matrix (n × d)
+   * @param {number[]}   opts.y        - Target labels or values
+   * @param {string}     opts.task     - 'classify' or 'regress'
+   * @param {number}     opts.maxDepth - Maximum tree depth
+   * @param {number}     opts.minS     - Minimum samples to attempt a split
+   * @param {number[]|null} opts.featSub - Subset of feature indices to consider (null = all)
+   * @param {number}     opts.depth    - Current depth (internal — start at 0)
+   * @param {string[]}   opts.log      - Accumulator for human-readable split log lines
+   * @returns {Object} Tree node (internal or leaf)
+   */
+  function build({ X, y, task = 'classify', maxDepth = 4, minS = 2, featSub = null, depth = 0, log = [] }) {
+    const n = y.length;
+    const numFeatures = X[0].length;
+    const featureIndices = featSub || Array.from({ length: numFeatures }, (_, i) => i);
+    const uniqueLabels = [...new Set(y)];
+
+    // --- Stopping conditions: max depth, too few samples, or pure node ---
+    if (depth >= maxDepth || n <= minS || uniqueLabels.length <= 1) {
+      if (task === 'classify') {
+        const counts = {};
+        y.forEach(v => counts[v] = (counts[v] || 0) + 1);
+        return { leaf: true, pred: M.vote(y), counts, n, depth };
+      }
+      return { leaf: true, pred: M.mean(y), n, depth };
+    }
+
+    // --- Greedy search: best feature + threshold by impurity/variance ---
+    let bestFeat = -1, bestThresh = 0, bestScore = Infinity;
+    let bestLeftIdx = [], bestRightIdx = [];
+
+    for (const feat of featureIndices) {
+      // Get sorted unique values for this feature
+      const uniqueVals = [...new Set(X.map(row => row[feat]))].sort((a, b) => a - b);
+
+      // Try every midpoint between consecutive unique values
+      for (let t = 0; t < uniqueVals.length - 1; t++) {
+        const threshold = (uniqueVals[t] + uniqueVals[t + 1]) / 2;
+
+        // Partition indices into left (≤ threshold) and right (> threshold)
+        const leftIdx = [], rightIdx = [];
+        for (let i = 0; i < n; i++) {
+          (X[i][feat] <= threshold ? leftIdx : rightIdx).push(i);
+        }
+        if (leftIdx.length < 1 || rightIdx.length < 1) continue;
+
+        // Compute weighted impurity / variance for this split
+        let score;
+        if (task === 'classify') {
+          const classes = [...new Set(y)];
+          const leftGini = M.gini(classes.map(c => leftIdx.filter(i => y[i] === c).length));
+          const rightGini = M.gini(classes.map(c => rightIdx.filter(i => y[i] === c).length));
+          score = (leftIdx.length * leftGini + rightIdx.length * rightGini) / n;
+        } else {
+          const leftVar = M.variance(leftIdx.map(i => y[i]));
+          const rightVar = M.variance(rightIdx.map(i => y[i]));
+          score = (leftIdx.length * leftVar + rightIdx.length * rightVar) / n;
+        }
+
+        if (score < bestScore) {
+          bestScore = score;
+          bestFeat = feat;
+          bestThresh = threshold;
+          bestLeftIdx = leftIdx;
+          bestRightIdx = rightIdx;
+        }
+      }
+    }
+
+    // No valid split found — return leaf
+    if (bestFeat === -1) {
+      return task === 'classify'
+        ? { leaf: true, pred: M.vote(y), n, depth }
+        : { leaf: true, pred: M.mean(y), n, depth };
+    }
+
+    // Log the split for the console
+    log.push(
+      `<span class="split-log">d=${depth}</span> ` +
+      `F[${bestFeat}] ≤ ${bestThresh.toFixed(3)} → ` +
+      `<span class="loss-log">imp=${bestScore.toFixed(4)}</span> ` +
+      `(${bestLeftIdx.length}|${bestRightIdx.length})`
+    );
+
+    // Recurse into children
+    return {
+      leaf: false,
+      feat: bestFeat,
+      thresh: bestThresh,
+      score: bestScore,
+      n,
+      depth,
+      left: build({
+        X: bestLeftIdx.map(i => X[i]),
+        y: bestLeftIdx.map(i => y[i]),
+        task, maxDepth, minS, featSub,
+        depth: depth + 1, log
+      }),
+      right: build({
+        X: bestRightIdx.map(i => X[i]),
+        y: bestRightIdx.map(i => y[i]),
+        task, maxDepth, minS, featSub,
+        depth: depth + 1, log
+      })
+    };
+  }
+
+  /** Predict a single sample by walking the tree. */
+  const predict = (tree, x) =>
+    tree.leaf ? tree.pred : (x[tree.feat] <= tree.thresh ? predict(tree.left, x) : predict(tree.right, x));
+
+  /** Predict an array of samples. */
+  const predictAll = (tree, X) => X.map(x => predict(tree, x));
+
+  /** Count total nodes (internal + leaves). */
+  const nodeCount = (tree) => tree.leaf ? 1 : 1 + nodeCount(tree.left) + nodeCount(tree.right);
+
+  /** Find the maximum depth reached in the tree. */
+  const maxDepthOf = (tree) => tree.leaf ? tree.depth : Math.max(maxDepthOf(tree.left), maxDepthOf(tree.right));
+
+  return { build, predict, predictAll, nodeCount, maxDepthOf };
+})();
+</script>
+
+
+<!-- ==============================================================
+  MODULE 3: ENSEMBLE METHODS (Ens)
+  ==============================================================
+  Random Forest and Gradient Boosting, both built on top of the
+  tree engine (TE).
+
+  Random Forest:
+    - Bootstrap sampling + random feature subsets at each split
+    - Classification via majority vote
+
+  GBM (Gradient Boosting Machine):
+    - Additive model: F(x) = base + γ·Σ tree_s(x)
+    - Each tree fits the residuals of the current ensemble
+    - Learning rate γ shrinks each tree's contribution (regularisation)
+    - Subsampling adds stochastic gradient flavour
+  ============================================================== -->
+<script>
+const Ens = (() => {
+
+  /**
+   * Build a Random Forest.
+   *
+   * @param {Object}   opts
+   * @param {number[][]} opts.X       - Feature matrix
+   * @param {number[]}   opts.y       - Labels
+   * @param {number}     opts.nTrees  - Number of trees in the forest
+   * @param {number}     opts.maxDepth
+   * @param {number}     opts.bRatio  - Bootstrap sample ratio (0–1)
+   * @param {string}     opts.task    - 'classify' or 'regress'
+   * @returns {Object[]} Array of tree objects
+   */
+  function buildRF({ X, y, nTrees = 10, maxDepth = 4, bRatio = 0.8, task = 'classify' }) {
+    const numFeatures = X[0].length;
+    // sqrt(d) features per split — standard RF heuristic
+    const featuresPerSplit = Math.max(1, Math.sqrt(numFeatures) | 0);
+
+    return Array.from({ length: nTrees }, () => {
+      // Bootstrap: sample row indices with replacement
+      const rowIndices = M.bootstrap(
+        Array.from({ length: X.length }, (_, i) => i),
+        bRatio
+      );
+      // Random feature subset for this tree
+      const featureSubset = M.shuffle(
+        Array.from({ length: numFeatures }, (_, i) => i)
+      ).slice(0, featuresPerSplit);
+
+      return TE.build({
+        X: rowIndices.map(i => X[i]),
+        y: rowIndices.map(i => y[i]),
+        task,
+        maxDepth,
+        featSub: featureSubset,
+        log: []
+      });
+    });
+  }
+
+  /**
+   * Predict with a Random Forest (majority vote for classification, mean for regression).
+   * @param {Object[]}   trees
+   * @param {number[][]} X
+   * @param {string}     task
+   */
+  const predictRF = (trees, X, task = 'classify') =>
+    X.map(x => {
+      const votes = trees.map(t => TE.predict(t, x));
+      return task === 'classify' ? M.vote(votes) : M.mean(votes);
+    });
+
+  /**
+   * Build a Gradient Boosting Machine (regression, MSE loss).
+   *
+   * Algorithm:
+   *   1. Initialise predictions as the mean of y
+   *   2. For each stage:
+   *      a. Compute residuals = y − current_predictions
+   *      b. Optionally subsample rows (stochastic GBM)
+   *      c. Fit a shallow tree to the residuals
+   *      d. Update predictions: pred += learning_rate × tree(x)
+   *
+   * @param {Object}   opts
+   * @param {number[][]} opts.X
+   * @param {number[]}   opts.y
+   * @param {number}     opts.nStages  - Number of boosting rounds
+   * @param {number}     opts.lr       - Learning rate (shrinkage)
+   * @param {number}     opts.treeDepth
+   * @param {number}     opts.sub      - Row subsample ratio per stage
+   * @returns {{ base: number, stages: Object[], lr: number, tLoss: number[] }}
+   */
+  function buildGBM({ X, y, nStages = 20, lr = 0.1, treeDepth = 3, sub = 1.0 }) {
+    const n = y.length;
+    const base = M.mean(y);         // Initial constant prediction
+    const stages = [];               // Accumulated trees
+    const trainLoss = [];            // MSE at each stage
+
+    let predictions = Array(n).fill(base);
+
+    for (let s = 0; s < nStages; s++) {
+      // Pseudo-residuals (negative gradient of MSE = y − ŷ)
+      const residuals = y.map((v, i) => v - predictions[i]);
+
+      // Optional stochastic subsampling
+      let rowIdx = Array.from({ length: n }, (_, i) => i);
+      if (sub < 1) {
+        rowIdx = M.shuffle(rowIdx).slice(0, (n * sub) | 0);
+      }
+
+      // Fit a tree to the residuals
+      const tree = TE.build({
+        X: rowIdx.map(i => X[i]),
+        y: rowIdx.map(i => residuals[i]),
+        task: 'regress',
+        maxDepth: treeDepth,
+        log: []
+      });
+
+      // Update ensemble predictions with shrinkage
+      predictions = predictions.map((p, i) => p + lr * TE.predict(tree, X[i]));
+
+      stages.push(tree);
+      trainLoss.push(M.mse(y, predictions));
+    }
+
+    return { base, stages, lr, tLoss: trainLoss };
+  }
+
+  /**
+   * Predict with a trained GBM. Optionally stop at stage nStages
+   * (useful for plotting loss curves or early stopping).
+   */
+  const predictGBM = (model, X, nStages) => {
+    const limit = nStages || model.stages.length;
+    return X.map(x => {
+      let pred = model.base;
+      for (let s = 0; s < limit; s++) {
+        pred += model.lr * TE.predict(model.stages[s], x);
+      }
+      return pred;
+    });
+  };
+
+  /**
+   * Compute test loss at every stage (for the loss curve chart).
+   * @returns {number[]} MSE at each stage [1..n]
+   */
+  const gbmStageLoss = (model, X, y) =>
+    Array.from(
+      { length: model.stages.length },
+      (_, s) => M.mse(y, predictGBM(model, X, s + 1))
+    );
+
+  /**
+   * Extract residuals at specific stages (for the strip-plot chart).
+   * @param {number[]} atStages - Which stages to snapshot, e.g. [1, 5, 10, 20]
+   * @returns {number[][]} One residual array per requested stage
+   */
+  const gbmStageResid = (model, X, y, atStages) =>
+    atStages.map(s => {
+      const pred = predictGBM(model, X, s);
+      return y.map((v, i) => v - pred[i]);
+    });
+
+  return { buildRF, predictRF, buildGBM, predictGBM, gbmStageLoss, gbmStageResid };
+})();
+</script>
+
+
+<!-- ==============================================================
+  MODULE 4: DATA GENERATORS (DG)
+  ==============================================================
+  Synthetic data factories for each demo tab. Every generator is
+  self-contained — no shared mutable state.
+
+  - loanData:   2D classification (age × income → approve/deny)
+  - regData:    1D regression (sin + cos + noise)
+  - stockData:  Synthetic stock prices with optional black-swan events
+  - stockFeats: Lag-feature builder for the drift demo (raw or ratio mode)
+  ============================================================== -->
+<script>
+const DG = (() => {
+
+  /**
+   * Generate a synthetic loan-approval dataset (binary classification).
+   *
+   * Features: [Age (normalised 0–1), Income (normalised 0–1)]
+   * Label:    1 = approved, 0 = denied
+   *
+   * The true boundary is non-linear (includes a sin component) so a
+   * depth-1 stump can't fit it, but a depth-3+ tree can — nice for
+   * showing the depth/overfitting trade-off.
+   *
+   * @param {number} n     - Number of samples
+   * @param {number} noise - Label-flip probability (0 = clean, 0.4 = very noisy)
+   */
+  function loanData(n = 120, noise = 0.1) {
+    const X = [], y = [];
+    for (let i = 0; i < n; i++) {
+      const age = Math.random();
+      const income = Math.random();
+
+      // Non-linear score: age + income + a sin wiggle
+      const score = age * 0.6 + income * 0.6 + Math.sin(age * 4) * 0.15;
+      let label = score > 0.55 ? 1 : 0;
+
+      // Random label flip to inject noise
+      if (Math.random() < noise) label = 1 - label;
+
+      X.push([age, income]);
+      y.push(label);
+    }
+    return { X, y, featureNames: ['Age (norm)', 'Income (norm)'] };
+  }
+
+  /**
+   * Generate 1D regression data: y = sin(x) + 0.3·cos(3x) + 0.1x + noise.
+   *
+   * Returned pre-sorted by x for clean line plots.
+   *
+   * @param {number} n - Number of samples
+   */
+  function regData(n = 100) {
+    const trueFunc = (x) => Math.sin(x) + 0.3 * Math.cos(3 * x) + 0.1 * x;
+    const X = [], y = [];
+
+    for (let i = 0; i < n; i++) {
+      const x = Math.random() * 6 - 3; // Uniform on [-3, 3]
+      y.push(trueFunc(x) + (Math.random() - 0.5) * 0.6);
+      X.push([x]);
+    }
+
+    // Sort by x for plotting
+    const sorted = X.map((row, i) => ({ x: row[0], y: y[i] })).sort((a, b) => a.x - b.x);
+
+    return {
+      X: sorted.map(d => [d.x]),
+      y: sorted.map(d => d.y),
+      trueFunc
+    };
+  }
+
+  /**
+   * Generate synthetic stock prices via geometric random walk.
+   *
+   * Drift ≈ +0.03%/day, volatility ≈ 1.5%/day.
+   * Uses a sum-of-3-uniforms trick to approximate a normal distribution
+   * (lighter than Box-Muller, good enough for a demo).
+   *
+   * @param {number} nDays     - Total trading days to simulate
+   * @param {string} blackSwan - 'none', 'crash' (−40%), or 'boom' (+50%)
+   */
+  function stockData(nDays = 300, blackSwan = 'none') {
+    const prices = [100]; // Start at $100
+
+    for (let i = 1; i < nDays; i++) {
+      // Approx-normal daily return: mean ≈ 0, std ≈ 1
+      const approxNormal = (Math.random() + Math.random() + Math.random() - 1.5) * 1.22;
+      const dailyReturn = 0.0003 + 0.015 * approxNormal;
+      prices.push(prices[i - 1] * (1 + dailyReturn));
+    }
+
+    // Inject a black-swan event at ~82% through the series
+    const eventDay = (nDays * 0.82) | 0;
+    if (blackSwan === 'crash') {
+      prices[eventDay] = prices[eventDay - 1] * 0.6; // −40% single-day drop
+      for (let i = eventDay + 1; i < nDays; i++) {
+        const noise = (Math.random() + Math.random() + Math.random() - 1.5) * 1.22;
+        prices[i] = prices[i - 1] * (1 + (-0.002 + 0.022 * noise));
+      }
+    } else if (blackSwan === 'boom') {
+      prices[eventDay] = prices[eventDay - 1] * 1.5; // +50% single-day spike
+      for (let i = eventDay + 1; i < nDays; i++) {
+        const noise = (Math.random() + Math.random() + Math.random() - 1.5) * 1.22;
+        prices[i] = prices[i - 1] * (1 + (0.003 + 0.022 * noise));
+      }
+    }
+
+    return prices;
+  }
+
+  /**
+   * Build lag features from a price series for the GBM drift demo.
+   *
+   * Two modes:
+   *   'raw'   — features are raw prices at lags [t-5, …, t-1], target is price at t.
+   *             This WILL fail for trees because future prices leave training range.
+   *
+   *   'ratio' — features are price ratios (pₜ/pₜ₋₁) at lags, target is the ratio.
+   *             Ratios are ≈ stationary and centred near 1.0, so trees can generalise.
+   *
+   * @param {number[]} prices   - Raw price series
+   * @param {string}   mode     - 'raw' or 'ratio'
+   * @param {number}   lookback - Number of lag features (default 5)
+   * @returns {{ X: number[][], y: number[] }}
+   */
+  function stockFeats(prices, mode = 'raw', lookback = 5) {
+    const X = [], y = [];
+
+    if (mode === 'ratio') {
+      // Convert prices to day-over-day ratios first
+      const ratios = prices.slice(1).map((p, i) => p / prices[i]);
+      for (let i = lookback; i < ratios.length; i++) {
+        const features = [];
+        for (let j = lookback; j > 0; j--) features.push(ratios[i - j]);
+        X.push(features);
+        y.push(ratios[i]);
+      }
+    } else {
+      // Raw price lags
+      for (let i = lookback; i < prices.length; i++) {
+        const features = [];
+        for (let j = lookback; j > 0; j--) features.push(prices[i - j]);
+        X.push(features);
+        y.push(prices[i]);
+      }
+    }
+
+    return { X, y };
+  }
+
+  return { loanData, regData, stockData, stockFeats };
+})();
+</script>
+
+
+<!-- ==============================================================
+  MODULE 5: VISUALISATION (V)
+  ==============================================================
+  All canvas-based chart drawing. Each function:
+    1. Accepts a <canvas> element + data
+    2. Handles HiDPI scaling via devicePixelRatio
+    3. Clears the canvas and draws from scratch
+
+  Helper functions:
+    - gc()  — Get Context: sets up HiDPI canvas, returns { ctx, w, h }
+    - ax()  — Draw minimal x/y axis lines with labels
+
+  Chart functions (one per visual in the app):
+    - drawBoundary      — 2D classification heatmap + scatter (DT tab)
+    - drawMulti         — Overlaid vote heatmap for multiple trees (RF tab)
+    - drawBoundaryFn    — Heatmap from an arbitrary predict function (RF ensemble)
+    - drawTree          — Recursive tree-structure diagram (DT tab)
+    - drawRegFit        — 1D regression: true function + GBM fit (GBM tab)
+    - drawLoss          — Train/test loss curves (GBM tab)
+    - drawResidStages   — Strip plot of residuals at selected stages (GBM tab)
+    - drawStock         — Time series with train/test/future regions (Drift tab)
+    - drawDistShift     — Overlaid histograms for distribution shift (Drift tab)
+    - drawRangeBounds   — Actual vs predicted with training-range bounds (Drift tab)
+  ============================================================== -->
+<script>
+const V = (() => {
+
+  // --- Colour constants (mirrors CSS custom properties) ---
+  const C = {
+    c0: '#f87171',  c1: '#4a7cff',                        // class colours
+    c0b: 'rgba(248,113,113,0.25)', c1b: 'rgba(74,124,255,0.25)', // class backgrounds
+    bg: '#141820',  gr: '#1e2433',                         // canvas backgrounds
+    tp: '#e8ecf4',  ts: '#8b95a8',  tm: '#5a6478',        // text primary/secondary/muted
+    bl: '#4a7cff',  gn: '#34d399',  rd: '#f87171',        // accents
+    am: '#fbbf24',  pu: '#a78bfa',  cy: '#22d3ee'
+  };
+
+  /**
+   * Get a HiDPI-aware 2D context from a canvas element.
+   * Scales the canvas backing store by devicePixelRatio so lines stay crisp.
+   * @param {HTMLCanvasElement} canvas
+   * @returns {{ c: CanvasRenderingContext2D, w: number, h: number }}
+   */
+  function gc(canvas) {
+    const dpr = window.devicePixelRatio || 1;
+    const rect = canvas.getBoundingClientRect();
+    canvas.width = rect.width * dpr;
+    canvas.height = rect.height * dpr;
+    const ctx = canvas.getContext('2d');
+    ctx.scale(dpr, dpr);
+    ctx.clearRect(0, 0, rect.width, rect.height);
+    return { c: ctx, w: rect.width, h: rect.height };
+  }
+
+  /**
+   * Draw simple axis lines and labels.
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {number} w      - Canvas width
+   * @param {number} h      - Canvas height
+   * @param {number} pad    - Padding around the plot area
+   * @param {string} xLabel
+   * @param {string} yLabel
+   */
+  function ax(ctx, w, h, pad, xLabel, yLabel) {
+    ctx.strokeStyle = C.tm;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(pad, pad);
+    ctx.lineTo(pad, h - pad);
+    ctx.lineTo(w - pad, h - pad);
+    ctx.stroke();
+
+    ctx.fillStyle = C.ts;
+    ctx.font = '10px JetBrains Mono, monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText(xLabel, w / 2, h - 3);
+
+    ctx.save();
+    ctx.translate(11, h / 2);
+    ctx.rotate(-Math.PI / 2);
+    ctx.fillText(yLabel, 0, 0);
+    ctx.restore();
+  }
+
+
+  // ==========================================
+  //  DECISION TREE TAB
+  // ==========================================
+
+  /**
+   * Draw a 2D classification boundary heatmap with data points and
+   * demographic bias annotations per quadrant.
+   *
+   * @param {HTMLCanvasElement} canvas
+   * @param {Object}   tree     - Trained tree from TE.build()
+   * @param {number[][]} X      - Feature matrix
+   * @param {number[]}   y      - True labels
+   * @param {number}     res    - Grid resolution for the heatmap (higher = smoother)
+   */
+  function drawBoundary(canvas, tree, X, y, res = 70) {
+    const { c, w, h } = gc(canvas);
+    const pad = 38, plotW = w - 2 * pad, plotH = h - 2 * pad;
+
+    // Heatmap: colour each grid cell by the tree's prediction
+    for (let xi = 0; xi < res; xi++) {
+      for (let yi = 0; yi < res; yi++) {
+        c.fillStyle = TE.predict(tree, [xi / res, yi / res]) === 1 ? C.c1b : C.c0b;
+        c.fillRect(
+          pad + (xi / res) * plotW,
+          pad + (1 - (yi + 1) / res) * plotH,
+          plotW / res + 1,
+          plotH / res + 1
+        );
+      }
+    }
+
+    // Scatter plot: actual data points
+    X.forEach((point, i) => {
+      c.beginPath();
+      c.arc(pad + point[0] * plotW, pad + (1 - point[1]) * plotH, 3.5, 0, Math.PI * 2);
+      c.fillStyle = y[i] === 1 ? C.c1 : C.c0;
+      c.fill();
+      c.strokeStyle = '#000';
+      c.lineWidth = 0.5;
+      c.stroke();
+    });
+
+    // Bias quadrant annotations (approval rate per demographic group)
+    const quadrants = [
+      { x: 0.25, y: 0.25, label: 'Young+Poor' },
+      { x: 0.75, y: 0.25, label: 'Old+Poor' },
+      { x: 0.25, y: 0.75, label: 'Young+Rich' },
+      { x: 0.75, y: 0.75, label: 'Old+Rich' }
+    ];
+
+    quadrants.forEach(q => {
+      // Find points in this quadrant
+      const idx = X
+        .map((pt, i) => (pt[0] < 0.5) === (q.x < 0.5) && (pt[1] < 0.5) === (q.y < 0.5) ? i : -1)
+        .filter(i => i >= 0);
+      if (idx.length < 2) return;
+
+      const approvalRate = (idx.filter(i => TE.predict(tree, X[i]) === 1).length / idx.length * 100) | 0;
+      const screenX = pad + q.x * plotW;
+      const screenY = pad + (1 - q.y) * plotH;
+
+      // Background pill
+      c.fillStyle = 'rgba(0,0,0,0.6)';
+      c.fillRect(screenX - 36, screenY - 12, 72, 22);
+
+      // Coloured text
+      c.fillStyle = approvalRate > 50 ? C.gn : C.rd;
+      c.font = 'bold 8px JetBrains Mono, monospace';
+      c.textAlign = 'center';
+      c.fillText(`${approvalRate}% appr.`, screenX, screenY + 2);
+    });
+
+    ax(c, w, h, pad, 'Age (norm)', 'Income (norm)');
+  }
+
+
+  // ==========================================
+  //  RANDOM FOREST TAB
+  // ==========================================
+
+  /**
+   * Draw overlaid vote heatmap from multiple trees.
+   * Colour blends from class-0 (red) to class-1 (blue) proportionally.
+   */
+  function drawMulti(canvas, trees, X, y, res = 50) {
+    const { c, w, h } = gc(canvas);
+    const pad = 38, plotW = w - 2 * pad, plotH = h - 2 * pad;
+
+    for (let xi = 0; xi < res; xi++) {
+      for (let yi = 0; yi < res; yi++) {
+        // Fraction of trees voting class 1
+        const class1Ratio = trees
+          .map(t => TE.predict(t, [xi / res, yi / res]))
+          .filter(v => v === 1).length / trees.length;
+
+        // Blend red → blue based on class1Ratio
+        const r = (248 * (1 - class1Ratio) + 74 * class1Ratio) | 0;
+        const g = (113 * (1 - class1Ratio) + 124 * class1Ratio) | 0;
+        const b = (113 * (1 - class1Ratio) + 255 * class1Ratio) | 0;
+
+        c.fillStyle = `rgba(${r},${g},${b},0.3)`;
+        c.fillRect(
+          pad + (xi / res) * plotW,
+          pad + (1 - (yi + 1) / res) * plotH,
+          plotW / res + 1,
+          plotH / res + 1
+        );
+      }
+    }
+
+    // Scatter points
+    X.forEach((pt, i) => {
+      c.beginPath();
+      c.arc(pad + pt[0] * plotW, pad + (1 - pt[1]) * plotH, 3.5, 0, Math.PI * 2);
+      c.fillStyle = y[i] === 1 ? C.c1 : C.c0;
+      c.fill();
+    });
+
+    ax(c, w, h, pad, 'Age (norm)', 'Income (norm)');
+  }
+
+  /**
+   * Draw a boundary heatmap using an arbitrary prediction function.
+   * Used for the RF ensemble majority-vote view.
+   *
+   * @param {HTMLCanvasElement} canvas
+   * @param {function} predictFn - (x: number[]) => 0 | 1
+   * @param {number[][]} X
+   * @param {number[]} y
+   */
+  function drawBoundaryFn(canvas, predictFn, X, y, res = 70) {
+    const { c, w, h } = gc(canvas);
+    const pad = 38, plotW = w - 2 * pad, plotH = h - 2 * pad;
+
+    for (let xi = 0; xi < res; xi++) {
+      for (let yi = 0; yi < res; yi++) {
+        c.fillStyle = predictFn([xi / res, yi / res]) === 1 ? C.c1b : C.c0b;
+        c.fillRect(
+          pad + (xi / res) * plotW,
+          pad + (1 - (yi + 1) / res) * plotH,
+          plotW / res + 1,
+          plotH / res + 1
+        );
+      }
+    }
+
+    X.forEach((pt, i) => {
+      c.beginPath();
+      c.arc(pad + pt[0] * plotW, pad + (1 - pt[1]) * plotH, 3.5, 0, Math.PI * 2);
+      c.fillStyle = y[i] === 1 ? C.c1 : C.c0;
+      c.fill();
+    });
+
+    ax(c, w, h, pad, 'Age (norm)', 'Income (norm)');
+  }
+
+  /**
+   * Draw a tree structure diagram (recursive node layout).
+   *
+   * Internal nodes: purple circles showing feature name + threshold
+   * Leaf nodes:     coloured circles (blue/red) showing predicted class + sample count
+   *
+   * @param {HTMLCanvasElement} canvas
+   * @param {Object}   tree         - Tree from TE.build()
+   * @param {string[]} featureNames - Human-readable feature labels
+   */
+  function drawTree(canvas, tree, featureNames = ['F0', 'F1']) {
+    const { c, w, h } = gc(canvas);
+
+    /** Calculate the visual depth of the tree. */
+    function treeDepth(node) {
+      return node.leaf ? 0 : 1 + Math.max(treeDepth(node.left), treeDepth(node.right));
+    }
+    const depth = treeDepth(tree);
+    const topPad = 22;
+
+    /**
+     * Recursively draw a node and its children.
+     * @param {Object} node    - Current tree node
+     * @param {number} x       - Horizontal centre position
+     * @param {number} y       - Vertical centre position
+     * @param {number} spread  - Horizontal spread for children
+     */
+    function drawNode(node, x, y, spread) {
+      const radius = 15;
+
+      // Draw edges to children first (so nodes render on top)
+      if (!node.leaf) {
+        const childY = y + (h - 2 * topPad) / (depth + 1);
+        const childSpread = spread * 0.48;
+
+        c.strokeStyle = C.tm;
+        c.lineWidth = 1;
+        // Left edge
+        c.beginPath(); c.moveTo(x, y + radius); c.lineTo(x - childSpread, childY - radius); c.stroke();
+        // Right edge
+        c.beginPath(); c.moveTo(x, y + radius); c.lineTo(x + childSpread, childY - radius); c.stroke();
+
+        drawNode(node.left, x - childSpread, childY, childSpread);
+        drawNode(node.right, x + childSpread, childY, childSpread);
+      }
+
+      // Draw the node circle
+      c.beginPath();
+      c.arc(x, y, radius, 0, Math.PI * 2);
+
+      if (node.leaf) {
+        // Leaf: coloured by predicted class
+        c.fillStyle = node.pred === 1 ? 'rgba(74,124,255,0.3)' : 'rgba(248,113,113,0.3)';
+        c.fill();
+        c.strokeStyle = node.pred === 1 ? C.c1 : C.c0;
+      } else {
+        // Internal: purple
+        c.fillStyle = 'rgba(167,139,250,0.15)';
+        c.fill();
+        c.strokeStyle = C.pu;
+      }
+      c.lineWidth = 1.5;
+      c.stroke();
+
+      // Node label
+      c.fillStyle = C.tp;
+      c.textAlign = 'center';
+      if (node.leaf) {
+        c.font = 'bold 9px JetBrains Mono, monospace';
+        c.fillText(node.pred, x, y + 1);
+        c.font = '7px JetBrains Mono, monospace';
+        c.fillStyle = C.tm;
+        c.fillText(`n=${node.n}`, x, y + 11);
+      } else {
+        c.font = '8px JetBrains Mono, monospace';
+        c.fillText(featureNames[node.feat] || `F${node.feat}`, x, y - 2);
+        c.fillText(`≤${node.thresh.toFixed(2)}`, x, y + 9);
+      }
+    }
+
+    if (depth >= 0) {
+      drawNode(tree, w / 2, topPad + 16, (w - 2 * topPad) / 2);
+    }
+  }
+
+
+  // ==========================================
+  //  GBM TAB
+  // ==========================================
+
+  /**
+   * Draw 1D regression fit: scattered data, dashed true function, solid GBM prediction.
+   *
+   * @param {HTMLCanvasElement} canvas
+   * @param {number[][]} X           - Feature matrix (n × 1)
+   * @param {number[]}   y           - True values
+   * @param {function}   trueFunc    - The ground-truth generating function
+   * @param {function|null} predictFn - GBM predict function, or null to skip
+   */
+  function drawRegFit(canvas, X, y, trueFunc, predictFn) {
+    const { c, w, h } = gc(canvas);
+    const pad = 38, plotW = w - 2 * pad, plotH = h - 2 * pad;
+
+    // Compute axis ranges
+    const xValues = X.map(r => r[0]);
+    const xMin = Math.min(...xValues) - 0.3, xMax = Math.max(...xValues) + 0.3;
+    const allY = [...y];
+    if (predictFn) allY.push(...X.map(x => predictFn(x)));
+    const yMin = Math.min(...allY) - 0.3, yMax = Math.max(...allY) + 0.3;
+
+    /** Map data coords → screen coords. */
+    const toScreen = (x, yv) => [
+      pad + (x - xMin) / (xMax - xMin) * plotW,
+      pad + (1 - (yv - yMin) / (yMax - yMin)) * plotH
+    ];
+
+    // Dashed true function
+    c.strokeStyle = C.tm;
+    c.lineWidth = 1;
+    c.setLineDash([4, 4]);
+    c.beginPath();
+    for (let i = 0; i <= 200; i++) {
+      const x = xMin + (xMax - xMin) * i / 200;
+      const [sx, sy] = toScreen(x, trueFunc(x));
+      i === 0 ? c.moveTo(sx, sy) : c.lineTo(sx, sy);
+    }
+    c.stroke();
+    c.setLineDash([]);
+
+    // Solid GBM fit
+    if (predictFn) {
+      c.strokeStyle = C.bl;
+      c.lineWidth = 2;
+      c.beginPath();
+      M.linspace(xMin, xMax, 300).forEach((x, i) => {
+        const [sx, sy] = toScreen(x, predictFn([x]));
+        i === 0 ? c.moveTo(sx, sy) : c.lineTo(sx, sy);
+      });
+      c.stroke();
+    }
+
+    // Scatter data points
+    X.forEach((row, i) => {
+      const [sx, sy] = toScreen(row[0], y[i]);
+      c.beginPath();
+      c.arc(sx, sy, 3, 0, Math.PI * 2);
+      c.fillStyle = C.gn;
+      c.fill();
+    });
+
+    ax(c, w, h, pad, 'x', 'y');
+  }
+
+  /**
+   * Draw train (blue) and test (red) loss curves with optimal-stage marker.
+   */
+  function drawLoss(canvas, trainLoss, testLoss) {
+    const { c, w, h } = gc(canvas);
+    const pad = 48, plotW = w - 2 * pad, plotH = h - 2 * pad;
+
+    const yMax = Math.max(...trainLoss, ...testLoss) * 1.1;
+    const xMax = trainLoss.length;
+
+    const toScreen = (xi, yi) => [
+      pad + (xi / xMax) * plotW,
+      pad + (1 - yi / yMax) * plotH
+    ];
+
+    // Draw both loss curves
+    [
+      { data: trainLoss, colour: C.bl },
+      { data: testLoss,  colour: C.rd }
+    ].forEach(({ data, colour }) => {
+      c.strokeStyle = colour;
+      c.lineWidth = 2;
+      c.beginPath();
+      data.forEach((loss, i) => {
+        const [sx, sy] = toScreen(i + 1, loss);
+        i === 0 ? c.moveTo(sx, sy) : c.lineTo(sx, sy);
+      });
+      c.stroke();
+    });
+
+    // Mark the optimal (minimum test loss) stage
+    const optIdx = M.argmin(testLoss);
+    const [ox, oy] = toScreen(optIdx + 1, testLoss[optIdx]);
+    c.beginPath();
+    c.arc(ox, oy, 5, 0, Math.PI * 2);
+    c.strokeStyle = C.am;
+    c.lineWidth = 2;
+    c.stroke();
+    c.fillStyle = C.am;
+    c.font = '9px JetBrains Mono, monospace';
+    c.textAlign = 'left';
+    c.fillText(`opt: stg ${optIdx + 1}`, ox + 8, oy - 3);
+
+    ax(c, w, h, pad, 'Stage', 'MSE');
+  }
+
+  /**
+   * Draw a residual strip plot at selected GBM stages.
+   *
+   * Each column shows a jittered scatter of residual values, with a
+   * ±1σ whisker bar in amber. You can visually see σ shrinking as the
+   * GBM adds more stages.
+   *
+   * @param {HTMLCanvasElement} canvas
+   * @param {number[][]} residSets - One residual array per stage
+   * @param {string[]}   labels   - Stage labels (e.g. ["Stg 1", "Stg 5", ...])
+   */
+  function drawResidStages(canvas, residSets, labels) {
+    const { c, w, h } = gc(canvas);
+    const pad = 35;
+    const numStages = residSets.length;
+    const stageWidth = (w - 2 * pad) / numStages;
+    const residMax = Math.max(...residSets.flat().map(Math.abs)) * 1.1 || 1;
+    const midY = h / 2;
+
+    // Zero line (dashed)
+    c.strokeStyle = C.tm;
+    c.lineWidth = 0.5;
+    c.setLineDash([3, 3]);
+    c.beginPath();
+    c.moveTo(pad, midY);
+    c.lineTo(w - pad, midY);
+    c.stroke();
+    c.setLineDash([]);
+
+    residSets.forEach((residuals, stageIdx) => {
+      const centreX = pad + (stageIdx + 0.5) * stageWidth;
+      const sigma = M.std(residuals);
+
+      // Jittered scatter of individual residuals
+      residuals.forEach(r => {
+        const screenY = midY - (r / residMax) * (h / 2 - pad);
+        c.beginPath();
+        c.arc(
+          centreX + (Math.random() - 0.5) * stageWidth * 0.6,
+          screenY, 2, 0, Math.PI * 2
+        );
+        c.fillStyle = r > 0 ? C.bl : C.rd;
+        c.globalAlpha = 0.45;
+        c.fill();
+      });
+      c.globalAlpha = 1;
+
+      // ±1σ whisker bar (amber)
+      const sigmaHeight = (sigma / residMax) * (h / 2 - pad);
+      c.strokeStyle = C.am;
+      c.lineWidth = 1.5;
+      // Vertical bar
+      c.beginPath(); c.moveTo(centreX, midY - sigmaHeight); c.lineTo(centreX, midY + sigmaHeight); c.stroke();
+      // Top cap
+      c.beginPath(); c.moveTo(centreX - 4, midY - sigmaHeight); c.lineTo(centreX + 4, midY - sigmaHeight); c.stroke();
+      // Bottom cap
+      c.beginPath(); c.moveTo(centreX - 4, midY + sigmaHeight); c.lineTo(centreX + 4, midY + sigmaHeight); c.stroke();
+
+      // Stage label below
+      c.fillStyle = C.ts;
+      c.font = '9px JetBrains Mono, monospace';
+      c.textAlign = 'center';
+      c.fillText(labels[stageIdx], centreX, h - pad + 12);
+
+      // σ value above
+      c.fillStyle = C.am;
+      c.fillText(`σ=${sigma.toFixed(3)}`, centreX, pad - 4);
+    });
+  }
+
+
+  // ==========================================
+  //  DRIFT TAB
+  // ==========================================
+
+  /**
+   * Draw a stock price time series with coloured train/test/future regions
+   * and overlaid prediction lines.
+   *
+   * @param {HTMLCanvasElement} canvas
+   * @param {number[]} prices  - Actual price series
+   * @param {number[]} trainP  - Predicted prices for training window
+   * @param {number[]} testP   - Predicted prices for test window
+   * @param {number[]} futureP - Predicted prices for future window
+   * @param {number}   trainEnd - Index where training ends
+   * @param {number}   testEnd  - Index where test ends
+   */
+  function drawStock(canvas, prices, trainP, testP, futureP, trainEnd, testEnd) {
+    const { c, w, h } = gc(canvas);
+    const pad = 48, plotW = w - 2 * pad, plotH = h - 2 * pad;
+    const n = prices.length;
+
+    // Y-axis range from all values
+    const allValues = [...prices, ...trainP, ...testP, ...futureP];
+    const yMin = Math.min(...allValues) * 0.95;
+    const yMax = Math.max(...allValues) * 1.05;
+
+    const toScreen = (xi, yi) => [
+      pad + (xi / n) * plotW,
+      pad + (1 - (yi - yMin) / (yMax - yMin)) * plotH
+    ];
+
+    // Coloured background regions
+    const [trainEndX] = toScreen(trainEnd, 0);
+    const [testEndX] = toScreen(testEnd, 0);
+
+    c.fillStyle = 'rgba(74,124,255,0.04)';
+    c.fillRect(pad, pad, trainEndX - pad, plotH);  // Train
+
+    c.fillStyle = 'rgba(52,211,153,0.04)';
+    c.fillRect(trainEndX, pad, testEndX - trainEndX, plotH);  // Test
+
+    c.fillStyle = 'rgba(248,113,113,0.04)';
+    c.fillRect(testEndX, pad, w - pad - testEndX, plotH);  // Future
+
+    // Region labels
+    c.font = '9px JetBrains Mono, monospace';
+    c.textAlign = 'center';
+    c.fillStyle = 'rgba(74,124,255,0.4)';   c.fillText('TRAIN', (pad + trainEndX) / 2, pad + 12);
+    c.fillStyle = 'rgba(52,211,153,0.4)';   c.fillText('TEST', (trainEndX + testEndX) / 2, pad + 12);
+    c.fillStyle = 'rgba(248,113,113,0.4)';  c.fillText('FUTURE', (testEndX + w - pad) / 2, pad + 12);
+
+    // Dashed vertical dividers
+    c.setLineDash([4, 4]);
+    c.strokeStyle = C.tm;
+    c.lineWidth = 1;
+    [trainEndX, testEndX].forEach(x => {
+      c.beginPath(); c.moveTo(x, pad); c.lineTo(x, h - pad); c.stroke();
+    });
+    c.setLineDash([]);
+
+    // Actual price line (grey)
+    c.strokeStyle = C.tm;
+    c.lineWidth = 1.5;
+    c.beginPath();
+    prices.forEach((price, i) => {
+      const [sx, sy] = toScreen(i, price);
+      i === 0 ? c.moveTo(sx, sy) : c.lineTo(sx, sy);
+    });
+    c.stroke();
+
+    // Prediction lines: train (blue), test (green), future (red)
+    [
+      [trainP,  0,        C.bl],
+      [testP,   trainEnd, C.gn],
+      [futureP, testEnd,  C.rd]
+    ].forEach(([predicted, startIdx, colour]) => {
+      if (!predicted.length) return;
+      c.strokeStyle = colour;
+      c.lineWidth = 2;
+      c.beginPath();
+      predicted.forEach((v, i) => {
+        const [sx, sy] = toScreen(startIdx + i, v);
+        i === 0 ? c.moveTo(sx, sy) : c.lineTo(sx, sy);
+      });
+      c.stroke();
+    });
+
+    // Y-axis tick labels
+    c.fillStyle = C.tm;
+    c.font = '9px JetBrains Mono, monospace';
+    c.textAlign = 'right';
+    for (let i = 0; i <= 4; i++) {
+      const yVal = yMin + (yMax - yMin) * i / 4;
+      const [, sy] = toScreen(0, yVal);
+      c.fillText(yVal.toFixed(1), pad - 5, sy + 3);
+    }
+
+    ax(c, w, h, pad, 'Day', 'Price');
+  }
+
+  /**
+   * Draw overlaid histograms showing train vs future target distributions.
+   * Highlights "ZERO OVERLAP" in raw mode when distributions don't intersect.
+   */
+  function drawDistShift(canvas, trainValues, futureValues, mode = 'raw') {
+    const { c, w, h } = gc(canvas);
+    const pad = 42, plotW = w - 2 * pad, plotH = h - 2 * pad;
+    const numBins = 25;
+
+    // Shared bin range
+    const allValues = [...trainValues, ...futureValues];
+    const valMin = Math.min(...allValues);
+    const valMax = Math.max(...allValues);
+    const range = valMax - valMin || 1;
+    const binWidth = range / numBins;
+
+    /** Build normalised density bins for an array. */
+    const makeBins = (values) => {
+      const bins = Array(numBins).fill(0);
+      values.forEach(x => bins[Math.min(numBins - 1, ((x - valMin) / binWidth) | 0)]++);
+      const total = values.length;
+      return bins.map(count => count / (total * binWidth)); // density
+    };
+
+    const trainBins = makeBins(trainValues);
+    const futureBins = makeBins(futureValues);
+    const maxDensity = Math.max(...trainBins, ...futureBins);
+    const barW = plotW / numBins;
+
+    // Draw train (blue) and future (red) histograms
+    [
+      { bins: trainBins,  colour: C.bl },
+      { bins: futureBins, colour: C.rd }
+    ].forEach(({ bins, colour }) => {
+      bins.forEach((density, i) => {
+        c.fillStyle = colour;
+        c.globalAlpha = 0.4;
+        const barH = (density / maxDensity) * plotH;
+        c.fillRect(pad + i * barW, pad + plotH - barH, barW - 1, barH);
+      });
+    });
+    c.globalAlpha = 1;
+
+    // Overlap detection
+    const trainMin = Math.min(...trainValues), trainMax = Math.max(...trainValues);
+    const futMin = Math.min(...futureValues), futMax = Math.max(...futureValues);
+    const overlapLo = Math.max(trainMin, futMin);
+    const overlapHi = Math.min(trainMax, futMax);
+
+    if (overlapHi <= overlapLo && mode === 'raw') {
+      // Zero overlap — big warning
+      c.fillStyle = C.rd;
+      c.font = 'bold 10px JetBrains Mono, monospace';
+      c.textAlign = 'center';
+      c.fillText('ZERO OVERLAP', w / 2, pad + 14);
+    } else if (overlapHi > overlapLo) {
+      // Shade the overlap region
+      const x1 = pad + ((overlapLo - valMin) / range) * plotW;
+      const x2 = pad + ((overlapHi - valMin) / range) * plotW;
+      c.fillStyle = 'rgba(52,211,153,0.08)';
+      c.fillRect(x1, pad, x2 - x1, plotH);
+    }
+
+    // X-axis tick labels
+    c.fillStyle = C.tm;
+    c.font = '8px JetBrains Mono, monospace';
+    c.textAlign = 'center';
+    for (let i = 0; i <= 4; i++) {
+      const val = valMin + range * i / 4;
+      c.fillText(mode === 'ratio' ? val.toFixed(3) : val.toFixed(1), pad + (i / 4) * plotW, h - pad + 12);
+    }
+
+    ax(c, w, h, pad, mode === 'raw' ? 'Price' : 'Ratio', 'Density');
+  }
+
+  /**
+   * Draw the prediction-range-bounds chart: shows future actuals (dots)
+   * vs GBM predictions (blue line), with the training range highlighted
+   * as a banded region. Points outside the training range are red.
+   */
+  function drawRangeBounds(canvas, trainY, futureY, futurePredict) {
+    const { c, w, h } = gc(canvas);
+    const pad = 42, plotW = w - 2 * pad, plotH = h - 2 * pad;
+
+    const trainMin = Math.min(...trainY), trainMax = Math.max(...trainY);
+    const allValues = [...futureY, ...futurePredict];
+    const yMin = Math.min(...allValues, trainMin) * 0.98;
+    const yMax = Math.max(...allValues, trainMax) * 1.02;
+
+    const toScreen = (xi, yi) => [
+      pad + (xi / futureY.length) * plotW,
+      pad + (1 - (yi - yMin) / (yMax - yMin)) * plotH
+    ];
+
+    // Training range band (amber)
+    const [, bandTop] = toScreen(0, trainMax);
+    const [, bandBottom] = toScreen(0, trainMin);
+    c.fillStyle = 'rgba(251,191,36,0.08)';
+    c.fillRect(pad, bandTop, plotW, bandBottom - bandTop);
+
+    // Training range boundary lines (dashed)
+    c.strokeStyle = C.am;
+    c.lineWidth = 1.5;
+    c.setLineDash([6, 4]);
+    c.beginPath(); c.moveTo(pad, bandTop); c.lineTo(pad + plotW, bandTop); c.stroke();
+    c.beginPath(); c.moveTo(pad, bandBottom); c.lineTo(pad + plotW, bandBottom); c.stroke();
+    c.setLineDash([]);
+
+    // Labels for the bounds
+    c.fillStyle = C.am;
+    c.font = '8px JetBrains Mono, monospace';
+    c.textAlign = 'left';
+    c.fillText(`max:${trainMax.toFixed(1)}`, pad + 3, bandTop - 3);
+    c.fillText(`min:${trainMin.toFixed(1)}`, pad + 3, bandBottom + 10);
+
+    // Future actual values (dots — red if outside training range)
+    futureY.forEach((v, i) => {
+      const [sx, sy] = toScreen(i, v);
+      const outsideRange = v > trainMax || v < trainMin;
+      c.beginPath();
+      c.arc(sx, sy, 2.5, 0, Math.PI * 2);
+      c.fillStyle = outsideRange ? C.rd : C.tm;
+      c.globalAlpha = outsideRange ? 0.8 : 0.35;
+      c.fill();
+    });
+    c.globalAlpha = 1;
+
+    // GBM prediction line (blue)
+    c.strokeStyle = C.bl;
+    c.lineWidth = 2;
+    c.beginPath();
+    futurePredict.forEach((v, i) => {
+      const [sx, sy] = toScreen(i, v);
+      i === 0 ? c.moveTo(sx, sy) : c.lineTo(sx, sy);
+    });
+    c.stroke();
+
+    // Summary: what % of future actuals fall outside the training range?
+    const outsideCount = futureY.filter(v => v > trainMax || v < trainMin).length;
+    c.fillStyle = outsideCount > 0 ? C.rd : C.gn;
+    c.font = 'bold 9px JetBrains Mono, monospace';
+    c.textAlign = 'right';
+    c.fillText(
+      outsideCount > 0
+        ? `${((outsideCount / futureY.length) * 100) | 0}% outside range`
+        : 'All within range',
+      w - pad - 3, pad + 12
+    );
+
+    ax(c, w, h, pad, 'Future Day', 'Value');
+  }
+
+  return {
+    drawBoundary, drawMulti, drawBoundaryFn, drawTree,
+    drawRegFit, drawLoss, drawResidStages,
+    drawStock, drawDistShift, drawRangeBounds,
+    C
+  };
+})();
+</script>
+
+
+<!-- ==============================================================
+  MODULE 6: VUE APPLICATION
+  ==============================================================
+  Wires together the UI controls, reactive state, and the
+  train/visualise pipeline for each tab.
+
+  Each runXxx() function follows the same pattern:
+    1. Generate or refresh data
+    2. Train the model(s)
+    3. Compute metrics
+    4. Build the log console output
+    5. Wait for Vue to flush DOM updates (nextTick)
+    6. Redraw all canvases for that tab
+  ============================================================== -->
+<script>
+const { createApp, ref, reactive, nextTick } = Vue;
+
+createApp({
+  setup() {
+
+    // ---- Active tab ----
+    const tab = ref('dt');
+
+    // ---- Shared datasets (mutable — regenerated on demand) ----
+    let classifyTrain = DG.loanData(120, 0.1);
+    let classifyTest  = DG.loanData(60, 0.1);
+    let regressionTrain = DG.regData(100);
+    let regressionTest  = DG.regData(60);
+    let stockPrices = DG.stockData(300, 'none');
+
+    // ---- Reactive UI state per tab ----
+    const dt = reactive({
+      maxDepth: 3, nSamples: 120, noise: 0.1,
+      trainAcc: '—', testAcc: '—', gap: '—',
+      nodeCount: '—', actualDepth: '—',
+      log: '<span class="info-log">Click Train Tree</span>'
+    });
+
+    const rf = reactive({
+      nTrees: 10, maxDepth: 4, bootstrapRatio: 0.8,
+      singleAcc: '—', forestAcc: '—',
+      variance: '—', agreement: '—',
+      log: '<span class="info-log">Click Train Forest</span>'
+    });
+
+    const gbm = reactive({
+      nStages: 20, lr: 0.1, treeDepth: 3, subsample: 1.0,
+      trainMSE: '—', testMSE: '—', gap: '—', optStage: '—',
+      log: '<span class="info-log">Click Train GBM</span>'
+    });
+
+    const drift = reactive({
+      mode: 'raw', stages: 30, blackSwan: 'none',
+      trainMAPE: '—', testMAPE: '—', futureMAPE: '—',
+      overlap: '—', overlapColor: 'var(--accent-amber)',
+      log: '<span class="info-log">Click Run</span>'
+    });
+
+    // ---- Canvas template refs ----
+    const dtBoundaryTrain = ref(null);
+    const dtBoundaryTest  = ref(null);
+    const dtTree          = ref(null);
+
+    const rfIndividual = ref(null);
+    const rfEnsemble   = ref(null);
+
+    const gbmFit       = ref(null);
+    const gbmLoss      = ref(null);
+    const gbmResiduals = ref(null);
+
+    const driftChart      = ref(null);
+    const driftDistShift  = ref(null);
+    const driftRangeBounds = ref(null);
+
+
+    // =========================================================
+    //  HELPERS
+    // =========================================================
+
+    /** Compute classification accuracy as a percentage. */
+    const accuracyPct = (actual, predicted) =>
+      actual.filter((v, i) => v === predicted[i]).length / actual.length * 100;
+
+    /** Regenerate classification datasets using current slider values. */
+    function regenData() {
+      classifyTrain = DG.loanData(dt.nSamples, dt.noise);
+      classifyTest  = DG.loanData(60, dt.noise);
+    }
+
+    /** Regenerate stock prices using current black-swan setting. */
+    function regenStock() {
+      stockPrices = DG.stockData(300, drift.blackSwan);
+    }
+
+
+    // =========================================================
+    //  TAB ① — DECISION TREE
+    // =========================================================
+    function runDT() {
+      regenData();
+      const log = [];
+
+      // Train
+      const tree = TE.build({
+        X: classifyTrain.X,
+        y: classifyTrain.y,
+        task: 'classify',
+        maxDepth: dt.maxDepth,
+        log
+      });
+
+      // Evaluate on both splits
+      const trainPred = TE.predictAll(tree, classifyTrain.X);
+      const testPred  = TE.predictAll(tree, classifyTest.X);
+      const trainAcc  = accuracyPct(classifyTrain.y, trainPred);
+      const testAcc   = accuracyPct(classifyTest.y, testPred);
+
+      // Update metrics
+      dt.trainAcc   = trainAcc.toFixed(1) + '%';
+      dt.testAcc    = testAcc.toFixed(1) + '%';
+      dt.gap        = (trainAcc - testAcc).toFixed(1) + '%';
+      dt.nodeCount  = TE.nodeCount(tree);
+      dt.actualDepth = TE.maxDepthOf(tree);
+
+      // Bias analysis: approval rate per demographic quadrant
+      log.push('');
+      log.push('<span class="bias-log">— BIAS ANALYSIS (model predictions on test data) —</span>');
+
+      const quadrants = [
+        { name: 'Young+Poor', filter: x => x[0] < 0.5 && x[1] < 0.5 },
+        { name: 'Young+Rich', filter: x => x[0] < 0.5 && x[1] >= 0.5 },
+        { name: 'Old+Poor',   filter: x => x[0] >= 0.5 && x[1] < 0.5 },
+        { name: 'Old+Rich',   filter: x => x[0] >= 0.5 && x[1] >= 0.5 }
+      ];
+
+      quadrants.forEach(q => {
+        const indices = classifyTest.X
+          .map((x, i) => q.filter(x) ? i : -1)
+          .filter(i => i >= 0);
+        if (indices.length < 2) return;
+
+        const approved = indices.filter(i => testPred[i] === 1).length;
+        const rate = ((approved / indices.length) * 100) | 0;
+        const css = rate > 50 ? 'split-log' : 'bias-log';
+        log.push(`<span class="${css}">  ${q.name}: ${rate}% approved (${approved}/${indices.length})</span>`);
+      });
+
+      if (trainAcc - testAcc > 10) {
+        log.push('<span class="bias-log">⚠ Gap >10% — overfitting. Try lower depth or more samples.</span>');
+      }
+      dt.log = log.join('<br>');
+
+      // Redraw canvases after Vue flushes the DOM
+      nextTick(() => {
+        if (dtBoundaryTrain.value) V.drawBoundary(dtBoundaryTrain.value, tree, classifyTrain.X, classifyTrain.y);
+        if (dtBoundaryTest.value)  V.drawBoundary(dtBoundaryTest.value, tree, classifyTest.X, classifyTest.y);
+        if (dtTree.value)          V.drawTree(dtTree.value, tree, classifyTrain.featureNames);
+      });
+    }
+
+
+    // =========================================================
+    //  TAB ② — RANDOM FOREST
+    // =========================================================
+    function runRF() {
+      // Build forest
+      const trees = Ens.buildRF({
+        X: classifyTrain.X,
+        y: classifyTrain.y,
+        nTrees: rf.nTrees,
+        maxDepth: rf.maxDepth,
+        bRatio: rf.bootstrapRatio
+      });
+
+      // Compare single tree vs full ensemble on test data
+      const forestPred    = Ens.predictRF(trees, classifyTest.X);
+      const singleTreePred = TE.predictAll(trees[0], classifyTest.X);
+
+      rf.singleAcc = accuracyPct(classifyTest.y, singleTreePred).toFixed(1) + '%';
+      rf.forestAcc  = accuracyPct(classifyTest.y, forestPred).toFixed(1) + '%';
+
+      // Tree agreement: what fraction of trees agree on the majority class?
+      const agreementPerSample = classifyTest.X.map(x => {
+        const votes = trees.map(t => TE.predict(t, x));
+        const counts = {};
+        votes.forEach(v => counts[v] = (counts[v] || 0) + 1);
+        return Math.max(...Object.values(counts)) / votes.length;
+      });
+      rf.agreement = (M.mean(agreementPerSample) * 100).toFixed(1) + '%';
+      rf.variance  = ((1 - M.mean(agreementPerSample)) * 100).toFixed(1) + '%';
+
+      // Build log
+      rf.log = [
+        `<span class="info-log">${trees.length} trees, bootstrap=${rf.bootstrapRatio}</span>`,
+        ...trees.map((t, i) =>
+          `Tree ${i + 1}: d=${TE.maxDepthOf(t)}, n=${TE.nodeCount(t)}`
+        )
+      ].join('<br>');
+
+      nextTick(() => {
+        if (rfIndividual.value) V.drawMulti(rfIndividual.value, trees, classifyTrain.X, classifyTrain.y);
+        if (rfEnsemble.value) {
+          V.drawBoundaryFn(
+            rfEnsemble.value,
+            x => M.vote(trees.map(t => TE.predict(t, x))),
+            classifyTrain.X,
+            classifyTrain.y
+          );
+        }
+      });
+    }
+
+
+    // =========================================================
+    //  TAB ③ — GRADIENT BOOSTING
+    // =========================================================
+    function runGBM() {
+      // Fresh regression data each run
+      regressionTrain = DG.regData(100);
+      regressionTest  = DG.regData(60);
+
+      // Train
+      const model = Ens.buildGBM({
+        X: regressionTrain.X,
+        y: regressionTrain.y,
+        nStages: gbm.nStages,
+        lr: gbm.lr,
+        treeDepth: gbm.treeDepth,
+        sub: gbm.subsample
+      });
+
+      // Evaluate
+      const testLoss  = Ens.gbmStageLoss(model, regressionTest.X, regressionTest.y);
+      const trainPred = Ens.predictGBM(model, regressionTrain.X);
+      const testPred  = Ens.predictGBM(model, regressionTest.X);
+
+      const trainMSE = M.mse(regressionTrain.y, trainPred);
+      const testMSE  = M.mse(regressionTest.y, testPred);
+
+      gbm.trainMSE = trainMSE.toFixed(4);
+      gbm.testMSE  = testMSE.toFixed(4);
+      gbm.gap       = (testMSE - trainMSE).toFixed(4);
+
+      const optimalStage = M.argmin(testLoss);
+      gbm.optStage = optimalStage + 1;
+
+      // Log
+      const logs = [
+        `<span class="info-log">GBM: ${gbm.nStages} stg, lr=${gbm.lr}, d=${gbm.treeDepth}, sub=${gbm.subsample}</span>`,
+        `<span class="loss-log">Train: ${model.tLoss[0].toFixed(4)} → ${model.tLoss.at(-1).toFixed(4)}</span>`,
+        `<span class="loss-log">Test: ${testLoss[0].toFixed(4)} → ${testLoss.at(-1).toFixed(4)}</span>`,
+        `<span class="split-log">Optimal: stage ${optimalStage + 1} (MSE=${testLoss[optimalStage].toFixed(4)})</span>`
+      ];
+
+      if (testLoss.at(-1) > testLoss[optimalStage] * 1.2) {
+        const pctAbove = ((testLoss.at(-1) / testLoss[optimalStage] - 1) * 100) | 0;
+        logs.push(`<span class="bias-log">⚠ OVERFIT: final test ${pctAbove}% above optimal</span>`);
+      }
+      gbm.log = logs.join('<br>');
+
+      // Select stages to show in the residual strip-plot
+      const stagesToShow = [
+        1,
+        Math.max(1, (gbm.nStages * 0.25) | 0),
+        Math.max(1, (gbm.nStages * 0.50) | 0),
+        Math.max(1, (gbm.nStages * 0.75) | 0),
+        gbm.nStages
+      ];
+      const uniqueStages = [...new Set(stagesToShow)].sort((a, b) => a - b);
+      const residuals = Ens.gbmStageResid(model, regressionTrain.X, regressionTrain.y, uniqueStages);
+
+      nextTick(() => {
+        if (gbmFit.value) {
+          // Build a prediction function that uses all stages
+          const predictFn = (x) => {
+            let p = model.base;
+            for (const tree of model.stages) p += model.lr * TE.predict(tree, x);
+            return p;
+          };
+          V.drawRegFit(gbmFit.value, regressionTrain.X, regressionTrain.y, regressionTrain.trueFunc, predictFn);
+        }
+        if (gbmLoss.value)      V.drawLoss(gbmLoss.value, model.tLoss, testLoss);
+        if (gbmResiduals.value) V.drawResidStages(gbmResiduals.value, residuals, uniqueStages.map(s => `Stg ${s}`));
+      });
+    }
+
+
+    // =========================================================
+    //  TAB ④ — DRIFT & BRITTLENESS
+    // =========================================================
+    function runDrift() {
+      stockPrices = DG.stockData(300, drift.blackSwan);
+      const prices = stockPrices;
+      const lookback = 5;
+
+      // Build lag features (raw prices or ratios)
+      const { X, y } = DG.stockFeats(prices, drift.mode, lookback);
+
+      // 60/20/20 train-test-future split
+      const trainEnd  = (X.length * 0.6) | 0;
+      const testEnd   = (X.length * 0.8) | 0;
+
+      const trainX = X.slice(0, trainEnd),          trainY = y.slice(0, trainEnd);
+      const testX  = X.slice(trainEnd, testEnd),     testY  = y.slice(trainEnd, testEnd);
+      const futureX = X.slice(testEnd),              futureY = y.slice(testEnd);
+
+      // Train GBM
+      const model = Ens.buildGBM({
+        X: trainX, y: trainY,
+        nStages: drift.stages,
+        lr: 0.1, treeDepth: 3, sub: 0.8
+      });
+
+      // Predictions (raw or converted back to price space)
+      const trainPred  = Ens.predictGBM(model, trainX);
+      const testPred   = Ens.predictGBM(model, testX);
+      const futurePred = Ens.predictGBM(model, futureX);
+
+      const priceOffset = lookback; // Prices array starts `lookback` later
+      let displayTrainP, displayTestP, displayFutureP;
+
+      if (drift.mode === 'ratio') {
+        // Convert ratio predictions back to price: price[t] = price[t-1] × ratio
+        displayTrainP  = trainPred.map((r, i) => prices[priceOffset + i] * r);
+        displayTestP   = testPred.map((r, i) => prices[priceOffset + trainEnd + i] * r);
+        displayFutureP = futurePred.map((r, i) => prices[priceOffset + testEnd + i] * r);
+      } else {
+        displayTrainP  = trainPred;
+        displayTestP   = testPred;
+        displayFutureP = futurePred;
+      }
+
+      // Actual prices for each window (for MAPE calculation)
+      const actualTrain  = prices.slice(priceOffset, priceOffset + trainEnd);
+      const actualTest   = prices.slice(priceOffset + trainEnd, priceOffset + testEnd);
+      const actualFuture = prices.slice(priceOffset + testEnd, priceOffset + testEnd + futureX.length);
+
+      // Metrics
+      drift.trainMAPE  = M.mape(actualTrain, displayTrainP).toFixed(1) + '%';
+      drift.testMAPE   = M.mape(actualTest, displayTestP).toFixed(1) + '%';
+      drift.futureMAPE = M.mape(actualFuture, displayFutureP).toFixed(1) + '%';
+
+      // Distribution overlap: what % of future targets fall within training range?
+      const trainMin = Math.min(...trainY), trainMax = Math.max(...trainY);
+      const outsideCount = futureY.filter(v => v < trainMin || v > trainMax).length;
+      const overlapPct = (1 - outsideCount / futureY.length) * 100;
+
+      drift.overlap = overlapPct.toFixed(0) + '%';
+      drift.overlapColor = overlapPct > 80
+        ? 'var(--accent-green)'
+        : overlapPct > 40
+          ? 'var(--accent-amber)'
+          : 'var(--accent-red)';
+
+      // Build log
+      const logs = [
+        `<span class="info-log">Mode: ${drift.mode === 'raw' ? 'Raw Price' : 'Ratio (pₜ/pₜ₋₁)'}</span>`,
+        `<span class="info-log">Train range: [${trainMin.toFixed(2)}, ${trainMax.toFixed(2)}]</span>`
+      ];
+
+      if (drift.mode === 'raw') {
+        logs.push(`<span class="bias-log">⚠ ${outsideCount}/${futureY.length} future targets (${(100 - overlapPct) | 0}%) OUTSIDE training range</span>`);
+        logs.push(`<span class="bias-log">→ Raw price + trees = fundamentally broken for trends</span>`);
+      } else {
+        logs.push(`<span class="split-log">✓ ${overlapPct.toFixed(0)}% overlap — ratios are approximately stationary</span>`);
+        if (drift.blackSwan !== 'none') {
+          logs.push(`<span class="bias-log">…BUT the black swan creates an unseen ratio magnitude</span>`);
+        }
+      }
+      drift.log = logs.join('<br>');
+
+      nextTick(() => {
+        if (driftChart.value)       V.drawStock(driftChart.value, prices.slice(priceOffset), displayTrainP, displayTestP, displayFutureP, trainEnd, testEnd);
+        if (driftDistShift.value)   V.drawDistShift(driftDistShift.value, trainY, futureY, drift.mode);
+        if (driftRangeBounds.value) V.drawRangeBounds(driftRangeBounds.value, trainY, futureY, futurePred);
+      });
+    }
+
+
+    // =========================================================
+    //  EXPOSE TO TEMPLATE
+    // =========================================================
+    return {
+      // Tab
+      tab,
+      // Reactive state
+      dt, rf, gbm, drift,
+      // Canvas refs
+      dtBoundaryTrain, dtBoundaryTest, dtTree,
+      rfIndividual, rfEnsemble,
+      gbmFit, gbmLoss, gbmResiduals,
+      driftChart, driftDistShift, driftRangeBounds,
+      // Actions
+      runDT, runRF, runGBM, runDrift,
+      regenData, regenStock
+    };
+  }
+}).mount('#app');
+</script>
+
+</body>
+</html>
